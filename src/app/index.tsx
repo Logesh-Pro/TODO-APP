@@ -1,4 +1,5 @@
 import DateTimePicker from "@react-native-community/datetimepicker";
+import AsyncStorage from "@react-native-async-storage/async-storage";
 import * as Notifications from "expo-notifications";
 import { useEffect, useMemo, useState } from "react";
 import {
@@ -12,52 +13,186 @@ import {
   View,
 } from "react-native";
 
+/* =========================================================
+   TYPES
+========================================================= */
+
 type Task = {
   id: string;
   title: string;
+  description: string;
   deadline: string | null;
   completed: boolean;
   createdAt: string;
 };
 
+/* =========================================================
+   CONSTANTS
+========================================================= */
+
+const STORAGE_KEY = "todo_tasks";
+
+let pendingTasksNotificationId: string | null = null;
+
+/* =========================================================
+   NOTIFICATION HANDLER
+========================================================= */
+
 Notifications.setNotificationHandler({
   handleNotification: async () => ({
-    shouldPlaySound: true,
+    shouldPlaySound: false,
     shouldSetBadge: false,
     shouldShowBanner: true,
     shouldShowList: true,
   }),
 });
 
-export default function HomeScreen() {
-  const [tasks, setTasks] = useState<Task[]>([]);
-  const [taskTitle, setTaskTitle] = useState("");
-  const [showTaskModal, setShowTaskModal] = useState(false);
-  const [editingTask, setEditingTask] = useState<Task | null>(null);
-  const [deadline, setDeadline] = useState<Date | null>(null);
-  const [showDatePicker, setShowDatePicker] = useState(false);
-  const [showTimePicker, setShowTimePicker] = useState(false);
+/* =========================================================
+   HOME SCREEN
+========================================================= */
 
+export default function HomeScreen() {
   /*
-   * Notification setup
+   * Simple manual dark theme.
+   *
+   * Change this to true if you want dark mode.
    */
+  const [isDark, setIsDark] = useState(false);
+
+  const [tasks, setTasks] = useState<Task[]>([]);
+  const [tasksLoaded, setTasksLoaded] = useState(false);
+
+  const [taskTitle, setTaskTitle] = useState("");
+  const [taskDescription, setTaskDescription] = useState("");
+
+  const [showTaskModal, setShowTaskModal] =
+    useState(false);
+
+  const [editingTask, setEditingTask] =
+    useState<Task | null>(null);
+
+  const [deadline, setDeadline] =
+    useState<Date | null>(null);
+
+  const [showDatePicker, setShowDatePicker] =
+    useState(false);
+
+  const [showTimePicker, setShowTimePicker] =
+    useState(false);
+
+  /* =======================================================
+     COLORS
+  ======================================================= */
+
+  const colors = {
+    background: isDark ? "#0f0f0f" : "#f5f5f5",
+
+    card: isDark ? "#1c1c1c" : "#ffffff",
+
+    text: isDark ? "#ffffff" : "#111111",
+
+    secondaryText: isDark
+      ? "#a1a1aa"
+      : "#666666",
+
+    mutedText: isDark
+      ? "#71717a"
+      : "#999999",
+
+    border: isDark
+      ? "#333333"
+      : "#dddddd",
+
+    inputBackground: isDark
+      ? "#181818"
+      : "#ffffff",
+
+    button: isDark
+      ? "#ffffff"
+      : "#111111",
+
+    buttonText: isDark
+      ? "#111111"
+      : "#ffffff",
+
+    checkboxBorder: isDark
+      ? "#777777"
+      : "#777777",
+
+    checkboxCompleted: isDark
+      ? "#ffffff"
+      : "#111111",
+
+    completedText: isDark
+      ? "#777777"
+      : "#888888",
+
+    modalBackground: isDark
+      ? "rgba(0,0,0,0.75)"
+      : "rgba(0,0,0,0.45)",
+  };
+
+  /* =======================================================
+     LOAD TASKS
+  ======================================================= */
+
+  useEffect(() => {
+    async function loadTasks() {
+      try {
+        const savedTasks =
+          await AsyncStorage.getItem(
+            STORAGE_KEY,
+          );
+
+        if (savedTasks) {
+          setTasks(JSON.parse(savedTasks));
+        }
+      } catch (error) {
+        console.log(
+          "Failed to load tasks:",
+          error,
+        );
+      } finally {
+        setTasksLoaded(true);
+      }
+    }
+
+    loadTasks();
+  }, []);
+
+  /* =======================================================
+     NOTIFICATION PERMISSION
+  ======================================================= */
+
   useEffect(() => {
     async function setupNotifications() {
-      const { status } =
-        await Notifications.requestPermissionsAsync();
+      try {
+        const { status } =
+          await Notifications.requestPermissionsAsync();
 
+        console.log(
+          "Notification permission:",
+          status,
+        );
 
-      if (Platform.OS === "android") {
-        await Notifications.setNotificationChannelAsync(
-          "pending-tasks",
-          {
-            name: "Pending Tasks",
-            importance: Notifications.AndroidImportance.DEFAULT,
-            sound: null,
-            vibrationPattern: [0, 250],
-            lockscreenVisibility:
-              Notifications.AndroidNotificationVisibility.PUBLIC,
-          },
+        if (Platform.OS === "android") {
+          await Notifications.setNotificationChannelAsync(
+            "pending-tasks",
+            {
+              name: "Pending Tasks",
+              importance:
+                Notifications.AndroidImportance.DEFAULT,
+              sound: null,
+              vibrationPattern: [0, 250],
+              lockscreenVisibility:
+                Notifications.AndroidNotificationVisibility.PUBLIC,
+            },
+          );
+        }
+      } catch (error) {
+        console.log(
+          "Notification setup failed:",
+          error,
         );
       }
     }
@@ -65,30 +200,35 @@ export default function HomeScreen() {
     setupNotifications();
   }, []);
 
-  /*
-   * Pending tasks
-   */
+  /* =======================================================
+     PENDING TASKS
+  ======================================================= */
+
   const pendingTasks = useMemo(() => {
-    return tasks.filter((task) => !task.completed);
+    return tasks.filter(
+      (task) => !task.completed,
+    );
   }, [tasks]);
 
-  const pendingCount = pendingTasks.length;
+  const pendingCount =
+    pendingTasks.length;
 
-  /*
-   * Sorted task list
-   *
-   * 1. Pending first
-   * 2. Completed second
-   * 3. Tasks with deadlines first
-   * 4. Earliest deadline first
-   * 5. No-deadline tasks at bottom
-   */
+  /* =======================================================
+     SORT TASKS
+  ======================================================= */
+
   const sortedTasks = useMemo(() => {
     return [...tasks].sort((a, b) => {
+      /*
+       * Pending tasks first
+       */
       if (a.completed !== b.completed) {
         return a.completed ? 1 : -1;
       }
 
+      /*
+       * No deadlines at bottom
+       */
       if (!a.deadline && !b.deadline) {
         return 0;
       }
@@ -101,6 +241,9 @@ export default function HomeScreen() {
         return -1;
       }
 
+      /*
+       * Earliest deadline first
+       */
       return (
         new Date(a.deadline).getTime() -
         new Date(b.deadline).getTime()
@@ -108,112 +251,196 @@ export default function HomeScreen() {
     });
   }, [tasks]);
 
-  /*
-   * Show pending tasks in notification
-   */
-  async function showPendingTasksNotification(
-    currentPendingTasks: Task[],
-  ) {
-    /*
-     * Remove old notification first.
-     */
-    await Notifications.dismissAllNotificationsAsync();
+  /* =======================================================
+     SAVE TASKS
+  ======================================================= */
 
-    if (currentPendingTasks.length === 0) {
+  useEffect(() => {
+    if (!tasksLoaded) {
       return;
     }
 
-    /*
-     * Create one line for every pending task.
-     *
-     * Example:
-     *
-     * • Buy groceries
-     * • Complete assignment
-     * • Go to gym
-     */
-    const taskTitles = currentPendingTasks.map(
-      (task, index) => `${index + 1}. ${task.title}`,
-    );
+    async function saveTasks() {
+      try {
+        await AsyncStorage.setItem(
+          STORAGE_KEY,
+          JSON.stringify(tasks),
+        );
+      } catch (error) {
+        console.log(
+          "Failed to save tasks:",
+          error,
+        );
+      }
+    }
 
-    /*
-     * Android notification.
-     *
-     * We are NOT using AndroidNotificationStyle.INBOX
-     * because your installed Expo Notifications version
-     * does not expose that API.
-     *
-     * Instead, BigTextStyle is used through the `style`
-     * object supported by expo-notifications.
-     */
-    await Notifications.scheduleNotificationAsync({
-      content: {
-        title:
-          currentPendingTasks.length === 1
-            ? "TODO - 1 Pending Task"
-            : `TODO - ${currentPendingTasks.length} Pending Tasks`,
+    saveTasks();
+  }, [tasks, tasksLoaded]);
 
-        body: taskTitles.join("\n"),
+  /* =======================================================
+     SHOW PENDING TASKS NOTIFICATION
 
-        sound: false,
+     IMPORTANT:
+     There are NO buttons/actions here.
+  ======================================================= */
 
-        sticky: true,
+  async function showPendingTasksNotification(
+    currentPendingTasks: Task[],
+  ) {
+    try {
+      /*
+       * Remove our previous notification.
+       */
+      if (pendingTasksNotificationId) {
+        try {
+          await Notifications.dismissNotificationAsync(
+            pendingTasksNotificationId,
+          );
+        } catch (error) {
+          /*
+           * Ignore if notification
+           * no longer exists.
+           */
+        }
 
-        autoDismiss: false,
+        pendingTasksNotificationId =
+          null;
+      }
 
-        data: {
-          type: "pending-tasks",
-        },
-      },
+      /*
+       * If there are no pending tasks,
+       * don't show anything.
+       */
+      if (currentPendingTasks.length === 0) {
+        return;
+      }
 
-      trigger: null,
-    });
+      /*
+       * Create simple task list.
+       *
+       * Example:
+       *
+       * Pending Tasks
+       *
+       * 1. Buy milk
+       * 2. Complete project
+       * 3. Call John
+       */
+
+      const taskTitles =
+        currentPendingTasks.map(
+          (task, index) =>
+            `${index + 1}. ${task.title}`,
+        );
+
+      /*
+       * IMPORTANT:
+       *
+       * There is NO:
+       *
+       * categoryIdentifier
+       * actions
+       * buttonTitle
+       * TaskManager
+       * interactive action
+       *
+       * This is ONLY a notification.
+       */
+
+      pendingTasksNotificationId =
+        await Notifications.scheduleNotificationAsync(
+          {
+            content: {
+              title:
+                currentPendingTasks.length === 1
+                  ? "1 Pending Task"
+                  : `${currentPendingTasks.length} Pending Tasks`,
+
+              body: taskTitles.join("\n"),
+
+              sound: false,
+
+              sticky: true,
+
+              autoDismiss: false,
+
+              data: {
+                type: "pending-tasks",
+              },
+            },
+
+            trigger:
+              Platform.OS === "android"
+                ? {
+                    type: Notifications.SchedulableTriggerInputTypes.TIME_INTERVAL,
+                    seconds: 1,
+                    repeats: false,
+                    channelId:
+                      "pending-tasks",
+                  }
+                : null,
+          },
+        );
+
+      console.log(
+        "Pending task notification created:",
+        pendingTasksNotificationId,
+      );
+    } catch (error) {
+      console.log(
+        "Failed to show notification:",
+        error,
+      );
+    }
   }
 
-  /*
-   * Update notification whenever tasks change.
-   */
+  /* =======================================================
+     UPDATE NOTIFICATION WHEN TASKS CHANGE
+  ======================================================= */
+
   useEffect(() => {
-    showPendingTasksNotification(pendingTasks);
-  }, [pendingTasks]);
+    if (!tasksLoaded) {
+      return;
+    }
 
-  /*
-   * Test notification
-   */
-//   async function sendTestNotification() {
-//     await Notifications.scheduleNotificationAsync({
-//       content: {
-//         title: "TODO - Pending Tasks",
-//         body:
-//           "This is a test notification.\n\n" +
-//           "Your pending tasks will appear here.",
-//         sticky: true,
-//         autoDismiss: false,
-//         sound: false,
-//       },
-//       trigger: null,
-//     });
-//   }
+    showPendingTasksNotification(
+      pendingTasks,
+    );
+  }, [pendingTasks, tasksLoaded]);
 
-  /*
-   * Add task
-   */
+  /* =======================================================
+     ADD TASK
+  ======================================================= */
+
   function openAddTask() {
     setEditingTask(null);
+
     setTaskTitle("");
+
+    setTaskDescription("");
+
     setDeadline(null);
+
     setShowTaskModal(true);
   }
 
-  /*
-   * Edit task
-   */
+  /* =======================================================
+     EDIT TASK
+  ======================================================= */
+
   function openEditTask(task: Task) {
     setEditingTask(task);
+
     setTaskTitle(task.title);
 
+    setTaskDescription(
+      task.description || "",
+    );
+
     if (task.deadline) {
-      setDeadline(new Date(task.deadline));
+      setDeadline(
+        new Date(task.deadline),
+      );
     } else {
       setDeadline(null);
     }
@@ -221,146 +448,214 @@ export default function HomeScreen() {
     setShowTaskModal(true);
   }
 
-  /*
-   * Save task
-   */
+  /* =======================================================
+     SAVE TASK
+  ======================================================= */
+
   function saveTask() {
-    const title = taskTitle.trim();
+    const title =
+      taskTitle.trim();
 
     if (!title) {
       return;
     }
 
-    const deadlineValue = deadline
-      ? deadline.toISOString()
-      : null;
+    const deadlineValue =
+      deadline
+        ? deadline.toISOString()
+        : null;
+
+    /*
+     * EDIT
+     */
 
     if (editingTask) {
-      setTasks((currentTasks) =>
-        currentTasks.map((task) =>
-          task.id === editingTask.id
-            ? {
-                ...task,
-                title,
-                deadline: deadlineValue,
-              }
-            : task,
-        ),
+      setTasks(
+        (currentTasks) =>
+          currentTasks.map(
+            (task) =>
+              task.id ===
+              editingTask.id
+                ? {
+                    ...task,
+
+                    title,
+
+                    description:
+                      taskDescription.trim(),
+
+                    deadline:
+                      deadlineValue,
+                  }
+                : task,
+          ),
       );
-    } else {
+    }
+
+    /*
+     * ADD
+     */
+
+    else {
       const newTask: Task = {
         id: Date.now().toString(),
+
         title,
-        deadline: deadlineValue,
+
+        description:
+          taskDescription.trim(),
+
+        deadline:
+          deadlineValue,
+
         completed: false,
-        createdAt: new Date().toISOString(),
+
+        createdAt:
+          new Date().toISOString(),
       };
 
-      setTasks((currentTasks) => [
-        ...currentTasks,
-        newTask,
-      ]);
+      setTasks(
+        (currentTasks) => [
+          ...currentTasks,
+          newTask,
+        ],
+      );
     }
 
     closeTaskModal();
   }
 
-  /*
-   * Delete task
-   */
+  /* =======================================================
+     DELETE TASK
+  ======================================================= */
+
   function deleteTask(id: string) {
-    setTasks((currentTasks) =>
-      currentTasks.filter((task) => task.id !== id),
+    setTasks(
+      (currentTasks) =>
+        currentTasks.filter(
+          (task) =>
+            task.id !== id,
+        ),
     );
   }
 
-  /*
-   * Complete / uncomplete task
-   */
+  /* =======================================================
+     COMPLETE TASK
+
+     When this is pressed:
+
+     1. Task becomes completed
+     2. Pending list changes
+     3. Notification updates
+     4. Completed task disappears
+        from notification
+  ======================================================= */
+
   function toggleTask(id: string) {
-    setTasks((currentTasks) =>
-      currentTasks.map((task) =>
-        task.id === id
-          ? {
-              ...task,
-              completed: !task.completed,
-            }
-          : task,
-      ),
+    setTasks(
+      (currentTasks) =>
+        currentTasks.map(
+          (task) =>
+            task.id === id
+              ? {
+                  ...task,
+
+                  completed:
+                    !task.completed,
+                }
+              : task,
+        ),
     );
   }
 
-  /*
-   * Close modal
-   */
+  /* =======================================================
+     CLOSE MODAL
+  ======================================================= */
+
   function closeTaskModal() {
     setShowTaskModal(false);
+
     setEditingTask(null);
+
     setTaskTitle("");
+
+    setTaskDescription("");
+
     setDeadline(null);
+
     setShowDatePicker(false);
+
     setShowTimePicker(false);
   }
 
-  /*
-   * Date picker
-   */
+  /* =======================================================
+     DATE PICKER
+  ======================================================= */
+
   function handleDateChange(
     event: any,
     selectedDate?: Date,
   ) {
     setShowDatePicker(false);
 
-    if (selectedDate) {
-      const newDate = deadline
+    if (!selectedDate) {
+      return;
+    }
+
+    const newDate =
+      deadline
         ? new Date(deadline)
         : new Date();
 
-      newDate.setFullYear(
-        selectedDate.getFullYear(),
-      );
+    newDate.setFullYear(
+      selectedDate.getFullYear(),
+    );
 
-      newDate.setMonth(
-        selectedDate.getMonth(),
-      );
+    newDate.setMonth(
+      selectedDate.getMonth(),
+    );
 
-      newDate.setDate(
-        selectedDate.getDate(),
-      );
+    newDate.setDate(
+      selectedDate.getDate(),
+    );
 
-      setDeadline(newDate);
-    }
+    setDeadline(newDate);
   }
 
-  /*
-   * Time picker
-   */
+  /* =======================================================
+     TIME PICKER
+  ======================================================= */
+
   function handleTimeChange(
     event: any,
     selectedTime?: Date,
   ) {
     setShowTimePicker(false);
 
-    if (selectedTime) {
-      const newDate = deadline
+    if (!selectedTime) {
+      return;
+    }
+
+    const newDate =
+      deadline
         ? new Date(deadline)
         : new Date();
 
-      newDate.setHours(
-        selectedTime.getHours(),
-      );
+    newDate.setHours(
+      selectedTime.getHours(),
+    );
 
-      newDate.setMinutes(
-        selectedTime.getMinutes(),
-      );
+    newDate.setMinutes(
+      selectedTime.getMinutes(),
+    );
 
-      setDeadline(newDate);
-    }
+    setDeadline(newDate);
   }
 
-  /*
-   * Web deadline picker
-   */
+  /* =======================================================
+     WEB DEADLINE
+  ======================================================= */
+
   function handleWebDeadlineChange(
     value: string,
   ) {
@@ -369,23 +664,30 @@ export default function HomeScreen() {
       return;
     }
 
-    const selectedDate = new Date(value);
+    const selectedDate =
+      new Date(value);
 
-    if (!isNaN(selectedDate.getTime())) {
+    if (
+      !isNaN(
+        selectedDate.getTime(),
+      )
+    ) {
       setDeadline(selectedDate);
     }
   }
 
-  /*
-   * Remove deadline
-   */
+  /* =======================================================
+     REMOVE DEADLINE
+  ======================================================= */
+
   function removeDeadline() {
     setDeadline(null);
   }
 
-  /*
-   * Format deadline
-   */
+  /* =======================================================
+     FORMAT DEADLINE
+  ======================================================= */
+
   function formatDeadline(
     deadlineString: string | null,
   ) {
@@ -393,24 +695,31 @@ export default function HomeScreen() {
       return "No deadline";
     }
 
-    const date = new Date(deadlineString);
+    const date =
+      new Date(deadlineString);
 
-    return date.toLocaleString([], {
-      year: "numeric",
-      month: "short",
-      day: "numeric",
-      hour: "numeric",
-      minute: "2-digit",
-    });
+    return date.toLocaleString(
+      [],
+      {
+        year: "numeric",
+        month: "short",
+        day: "numeric",
+        hour: "numeric",
+        minute: "2-digit",
+      },
+    );
   }
 
-  /*
-   * Format created date
-   */
+  /* =======================================================
+     FORMAT CREATED DATE
+  ======================================================= */
+
   function formatCreatedAt(
     createdAt: string,
   ) {
-    return new Date(createdAt).toLocaleString(
+    return new Date(
+      createdAt,
+    ).toLocaleString(
       [],
       {
         day: "2-digit",
@@ -422,15 +731,17 @@ export default function HomeScreen() {
     );
   }
 
-  /*
-   * Web datetime value
-   */
+  /* =======================================================
+     WEB DATETIME VALUE
+  ======================================================= */
+
   function getWebDateTimeValue() {
     if (!deadline) {
       return "";
     }
 
-    const year = deadline.getFullYear();
+    const year =
+      deadline.getFullYear();
 
     const month = String(
       deadline.getMonth() + 1,
@@ -451,35 +762,69 @@ export default function HomeScreen() {
     return `${year}-${month}-${day}T${hours}:${minutes}`;
   }
 
-  /*
-   * Render task
-   */
+  /* =======================================================
+     RENDER TASK
+  ======================================================= */
+
   function renderTask({
     item,
   }: {
     item: Task;
   }) {
     return (
-      <View style={styles.taskCard}>
+      <View
+        style={[
+          styles.taskCard,
+          {
+            backgroundColor:
+              colors.card,
+          },
+        ]}
+      >
+        {/* CHECKBOX */}
+
         <Pressable
           style={[
             styles.checkbox,
-            item.completed &&
-              styles.checkboxCompleted,
+            {
+              borderColor:
+                colors.checkboxBorder,
+            },
+
+            item.completed && {
+              backgroundColor:
+                colors.checkboxCompleted,
+
+              borderColor:
+                colors.checkboxCompleted,
+            },
           ]}
           onPress={() =>
             toggleTask(item.id)
           }
         >
           {item.completed && (
-            <Text style={styles.checkmark}>
+            <Text
+              style={[
+                styles.checkmark,
+                {
+                  color: isDark
+                    ? "#111"
+                    : "#fff",
+                },
+              ]}
+            >
               ✓
             </Text>
           )}
         </Pressable>
 
+        {/* TASK CONTENT */}
+
         <Pressable
-          style={styles.taskContent}
+          style={
+            styles.taskContent
+          }
           onPress={() =>
             openEditTask(item)
           }
@@ -487,46 +832,105 @@ export default function HomeScreen() {
           <Text
             style={[
               styles.taskTitle,
-              item.completed &&
-                styles.completedTaskTitle,
+              {
+                color:
+                  colors.text,
+              },
+
+              item.completed && {
+                color:
+                  colors.completedText,
+
+                textDecorationLine:
+                  "line-through",
+              },
             ]}
           >
             {item.title}
           </Text>
 
-          <Text style={styles.deadline}>
-            Deadline:{" "}
+          {item.description ? (
+            <Text
+              style={[
+                styles.taskDescription,
+                {
+                  color:
+                    colors.secondaryText,
+                },
+              ]}
+            >
+              {item.description}
+            </Text>
+          ) : null}
+
+          <Text
+            style={[
+              styles.deadline,
+              {
+                color:
+                  colors.secondaryText,
+              },
+            ]}
+          >
             {formatDeadline(
               item.deadline,
             )}
           </Text>
 
-          <Text style={styles.createdAt}>
-            Added:{" "}
+          <Text
+            style={[
+              styles.createdAt,
+              {
+                color:
+                  colors.mutedText,
+              },
+            ]}
+          >
+            Created{" "}
             {formatCreatedAt(
               item.createdAt,
             )}
           </Text>
         </Pressable>
 
+        {/* EDIT */}
+
         <Pressable
-          style={styles.editButton}
+          style={
+            styles.editButton
+          }
           onPress={() =>
             openEditTask(item)
           }
         >
-          <Text style={styles.editText}>
+          <Text
+            style={[
+              styles.editText,
+              {
+                color:
+                  colors.secondaryText,
+              },
+            ]}
+          >
             Edit
           </Text>
         </Pressable>
 
+        {/* DELETE */}
+
         <Pressable
-          style={styles.deleteButton}
+          style={
+            styles.deleteButton
+          }
           onPress={() =>
             deleteTask(item.id)
           }
         >
-          <Text style={styles.deleteText}>
+          <Text
+            style={
+              styles.deleteText
+            }
+          >
             Delete
           </Text>
         </Pressable>
@@ -534,45 +938,139 @@ export default function HomeScreen() {
     );
   }
 
-  return (
-    <View style={styles.container}>
-      {/* Header */}
-      <View style={styles.header}>
-        <Text style={styles.heading}>
-          My Tasks
-        </Text>
+  /* =======================================================
+     UI
+  ======================================================= */
 
-        <Text style={styles.count}>
-          {pendingCount} pending
-        </Text>
+  return (
+    <View
+      style={[
+        styles.container,
+        {
+          backgroundColor:
+            colors.background,
+        },
+      ]}
+    >
+      {/* HEADER */}
+
+      <View
+        style={styles.header}
+      >
+        <View>
+          <Text
+            style={[
+              styles.heading,
+              {
+                color:
+                  colors.text,
+              },
+            ]}
+          >
+            My Tasks
+          </Text>
+
+          <Text
+            style={[
+              styles.count,
+              {
+                color:
+                  colors.secondaryText,
+              },
+            ]}
+          >
+            {pendingCount} pending
+          </Text>
+        </View>
+
+        {/* DARK MODE */}
+
+        <Pressable
+          style={[
+            styles.themeButton,
+            {
+              backgroundColor:
+                colors.card,
+
+              borderColor:
+                colors.border,
+            },
+          ]}
+          onPress={() =>
+            setIsDark(
+              (current) =>
+                !current,
+            )
+          }
+        >
+          <Text
+            style={{
+              color:
+                colors.text,
+              fontSize: 18,
+            }}
+          >
+            {isDark ? "☀" : "☾"}
+          </Text>
+        </Pressable>
       </View>
 
-      {/* Add task */}
+      {/* ADD TASK */}
+
       <Pressable
-        style={styles.addMainButton}
+        style={[
+          styles.addMainButton,
+          {
+            backgroundColor:
+              colors.button,
+          },
+        ]}
         onPress={openAddTask}
       >
         <Text
-          style={styles.addMainButtonText}
+          style={[
+            styles.addMainButtonText,
+            {
+              color:
+                colors.buttonText,
+            },
+          ]}
         >
           + Add Task
         </Text>
       </Pressable>
 
+      {/* TASK LIST */}
+
       {tasks.length === 0 ? (
         <View
-          style={styles.emptyContainer}
+          style={
+            styles.emptyContainer
+          }
         >
           <Text
-            style={styles.emptyTitle}
+            style={[
+              styles.emptyTitle,
+              {
+                color:
+                  colors.text,
+              },
+            ]}
           >
             No tasks yet
           </Text>
 
           <Text
-            style={styles.emptyText}
+            style={[
+              styles.emptyText,
+              {
+                color:
+                  colors.secondaryText,
+              },
+            ]}
           >
-            Add your first task above.
+            Add your first task
+            above.
           </Text>
         </View>
       ) : (
@@ -591,9 +1089,14 @@ export default function HomeScreen() {
         />
       )}
 
-      {/* Add / Edit modal */}
+      {/* =====================================================
+         ADD / EDIT MODAL
+      ====================================================== */}
+
       <Modal
-        visible={showTaskModal}
+        visible={
+          showTaskModal
+        }
         animationType="slide"
         transparent
         onRequestClose={
@@ -601,30 +1104,65 @@ export default function HomeScreen() {
         }
       >
         <View
-          style={
-            styles.modalBackground
-          }
+          style={[
+            styles.modalBackground,
+            {
+              backgroundColor:
+                colors.modalBackground,
+            },
+          ]}
         >
-          <View style={styles.modal}>
+          <View
+            style={[
+              styles.modal,
+              {
+                backgroundColor:
+                  colors.card,
+              },
+            ]}
+          >
             <Text
-              style={
-                styles.modalTitle
-              }
+              style={[
+                styles.modalTitle,
+                {
+                  color:
+                    colors.text,
+                },
+              ]}
             >
               {editingTask
                 ? "Edit Task"
                 : "Add Task"}
             </Text>
 
-            {/* Task */}
-            <Text style={styles.label}>
+            {/* TASK */}
+
+            <Text
+              style={[
+                styles.label,
+                {
+                  color:
+                    colors.secondaryText,
+                },
+              ]}
+            >
               Task
             </Text>
 
             <TextInput
-              style={
-                styles.modalInput
-              }
+              style={[
+                styles.modalInput,
+                {
+                  color:
+                    colors.text,
+
+                  borderColor:
+                    colors.border,
+
+                  backgroundColor:
+                    colors.inputBackground,
+                },
+              ]}
               placeholder="What do you need to do?"
               placeholderTextColor="#888"
               value={taskTitle}
@@ -634,28 +1172,85 @@ export default function HomeScreen() {
               autoFocus
             />
 
-            {/* Deadline */}
-            <Text style={styles.label}>
+            {/* DESCRIPTION */}
+
+            <Text
+              style={[
+                styles.label,
+                {
+                  color:
+                    colors.secondaryText,
+                },
+              ]}
+            >
+              Note / Description
+            </Text>
+
+            <TextInput
+              style={[
+                styles.descriptionInput,
+                {
+                  color:
+                    colors.text,
+
+                  borderColor:
+                    colors.border,
+
+                  backgroundColor:
+                    colors.inputBackground,
+                },
+              ]}
+              placeholder="Add a small note..."
+              placeholderTextColor="#888"
+              value={
+                taskDescription
+              }
+              onChangeText={
+                setTaskDescription
+              }
+              multiline
+              numberOfLines={3}
+              textAlignVertical="top"
+            />
+
+            {/* DEADLINE */}
+
+            <Text
+              style={[
+                styles.label,
+                {
+                  color:
+                    colors.secondaryText,
+                },
+              ]}
+            >
               Deadline
             </Text>
 
-            {Platform.OS === "web" ? (
+            {Platform.OS ===
+            "web" ? (
               <View>
                 <input
                   type="datetime-local"
                   value={getWebDateTimeValue()}
-                  onChange={(event) =>
+                  onChange={(
+                    event,
+                  ) =>
                     handleWebDeadlineChange(
-                      event.target.value,
+                      event
+                        .target
+                        .value,
                     )
                   }
                   style={{
-                    width: "100%",
+                    width:
+                      "100%",
                     height: 48,
                     borderRadius: 10,
                     border:
                       "1px solid #ddd",
-                    padding: "0 12px",
+                    padding:
+                      "0 12px",
                     fontSize: 16,
                     boxSizing:
                       "border-box",
@@ -683,10 +1278,18 @@ export default function HomeScreen() {
               </View>
             ) : (
               <View>
+                {/* DATE */}
+
                 <Pressable
-                  style={
-                    styles.deadlineButton
-                  }
+                  style={[
+                    styles.deadlineButton,
+                    {
+                      borderColor:
+                        colors.border,
+                      backgroundColor:
+                        colors.inputBackground,
+                    },
+                  ]}
                   onPress={() =>
                     setShowDatePicker(
                       true,
@@ -694,9 +1297,13 @@ export default function HomeScreen() {
                   }
                 >
                   <Text
-                    style={
-                      styles.deadlineButtonText
-                    }
+                    style={[
+                      styles.deadlineButtonText,
+                      {
+                        color:
+                          colors.text,
+                      },
+                    ]}
                   >
                     {deadline
                       ? formatDeadline(
@@ -708,6 +1315,8 @@ export default function HomeScreen() {
 
                 {deadline && (
                   <>
+                    {/* TIME */}
+
                     <Pressable
                       style={
                         styles.timeButton
@@ -719,13 +1328,19 @@ export default function HomeScreen() {
                       }
                     >
                       <Text
-                        style={
-                          styles.timeButtonText
-                        }
+                        style={[
+                          styles.timeButtonText,
+                          {
+                            color:
+                              colors.text,
+                          },
+                        ]}
                       >
                         Change time
                       </Text>
                     </Pressable>
+
+                    {/* REMOVE */}
 
                     <Pressable
                       style={
@@ -746,6 +1361,8 @@ export default function HomeScreen() {
                   </>
                 )}
 
+                {/* DATE PICKER */}
+
                 {showDatePicker && (
                   <DateTimePicker
                     value={
@@ -764,6 +1381,8 @@ export default function HomeScreen() {
                     }
                   />
                 )}
+
+                {/* TIME PICKER */}
 
                 {showTimePicker && (
                   <DateTimePicker
@@ -786,39 +1405,62 @@ export default function HomeScreen() {
               </View>
             )}
 
-            {/* Buttons */}
+            {/* MODAL BUTTONS */}
+
             <View
               style={
                 styles.modalButtons
               }
             >
+              {/* CANCEL */}
+
               <Pressable
-                style={
-                  styles.cancelButton
-                }
+                style={[
+                  styles.cancelButton,
+                  {
+                    borderColor:
+                      colors.border,
+                  },
+                ]}
                 onPress={
                   closeTaskModal
                 }
               >
                 <Text
-                  style={
-                    styles.cancelButtonText
-                  }
+                  style={[
+                    styles.cancelButtonText,
+                    {
+                      color:
+                        colors.text,
+                    },
+                  ]}
                 >
                   Cancel
                 </Text>
               </Pressable>
 
+              {/* SAVE */}
+
               <Pressable
-                style={
-                  styles.saveButton
+                style={[
+                  styles.saveButton,
+                  {
+                    backgroundColor:
+                      colors.button,
+                  },
+                ]}
+                onPress={
+                  saveTask
                 }
-                onPress={saveTask}
               >
                 <Text
-                  style={
-                    styles.saveButtonText
-                  }
+                  style={[
+                    styles.saveButtonText,
+                    {
+                      color:
+                        colors.buttonText,
+                    },
+                  ]}
                 >
                   {editingTask
                     ? "Save Changes"
@@ -833,90 +1475,111 @@ export default function HomeScreen() {
   );
 }
 
+/* =========================================================
+   STYLES
+========================================================= */
+
 const styles = StyleSheet.create({
   container: {
     flex: 1,
-    backgroundColor: "#f5f5f5",
+
     paddingTop: 60,
+
     paddingHorizontal: 16,
   },
 
   header: {
     marginBottom: 15,
+
+    flexDirection: "row",
+
+    alignItems: "center",
+
+    justifyContent:
+      "space-between",
   },
 
   heading: {
     fontSize: 32,
+
     fontWeight: "700",
-    color: "#111",
   },
 
   count: {
     marginTop: 5,
+
     fontSize: 16,
-    color: "#666",
+  },
+
+  themeButton: {
+    width: 45,
+
+    height: 45,
+
+    borderRadius: 23,
+
+    borderWidth: 1,
+
+    justifyContent:
+      "center",
+
+    alignItems:
+      "center",
   },
 
   addMainButton: {
-    backgroundColor: "#111",
     borderRadius: 12,
+
     paddingVertical: 15,
+
     alignItems: "center",
+
     marginBottom: 10,
   },
 
   addMainButtonText: {
-    color: "#fff",
     fontSize: 17,
+
     fontWeight: "600",
   },
 
-//   testButton: {
-//     backgroundColor: "#444",
-//     borderRadius: 12,
-//     paddingVertical: 13,
-//     alignItems: "center",
-//     marginBottom: 20,
-//   },
-//
-//   testButtonText: {
-//     color: "#fff",
-//     fontSize: 16,
-//     fontWeight: "600",
-//   },
-
   list: {
     paddingBottom: 30,
+
     gap: 10,
   },
 
   taskCard: {
-    backgroundColor: "#fff",
     borderRadius: 12,
+
     padding: 15,
+
     flexDirection: "row",
+
     alignItems: "center",
+
     gap: 10,
   },
 
   checkbox: {
     width: 27,
-    height: 27,
-    borderRadius: 14,
-    borderWidth: 2,
-    borderColor: "#777",
-    justifyContent: "center",
-    alignItems: "center",
-  },
 
-  checkboxCompleted: {
-    backgroundColor: "#111",
-    borderColor: "#111",
+    height: 27,
+
+    borderRadius: 14,
+
+    borderWidth: 2,
+
+    justifyContent:
+      "center",
+
+    alignItems:
+      "center",
   },
 
   checkmark: {
-    color: "#fff",
     fontSize: 16,
+
     fontWeight: "700",
   },
 
@@ -926,174 +1589,219 @@ const styles = StyleSheet.create({
 
   taskTitle: {
     fontSize: 17,
+
     fontWeight: "600",
-    color: "#111",
   },
 
-  completedTaskTitle: {
-    textDecorationLine:
-      "line-through",
-    color: "#888",
+  taskDescription: {
+    marginTop: 5,
+
+    fontSize: 14,
+
+    lineHeight: 19,
   },
 
   deadline: {
     marginTop: 5,
+
     fontSize: 13,
-    color: "#777",
   },
 
   createdAt: {
     marginTop: 3,
+
     fontSize: 12,
-    color: "#999",
   },
 
   editButton: {
     paddingHorizontal: 5,
+
     paddingVertical: 6,
   },
 
   editText: {
-    color: "#333",
     fontSize: 14,
+
     fontWeight: "600",
   },
 
   deleteButton: {
     paddingHorizontal: 5,
+
     paddingVertical: 6,
   },
 
   deleteText: {
     color: "#d00",
+
     fontSize: 14,
   },
 
   emptyContainer: {
     flex: 1,
-    justifyContent: "center",
-    alignItems: "center",
+
+    justifyContent:
+      "center",
+
+    alignItems:
+      "center",
   },
 
   emptyTitle: {
     fontSize: 22,
+
     fontWeight: "600",
-    color: "#333",
   },
 
   emptyText: {
     marginTop: 8,
+
     fontSize: 15,
-    color: "#777",
   },
 
   modalBackground: {
     flex: 1,
-    backgroundColor:
-      "rgba(0,0,0,0.45)",
-    justifyContent: "flex-end",
+
+    justifyContent:
+      "flex-end",
   },
 
   modal: {
-    backgroundColor: "#fff",
     borderTopLeftRadius: 24,
+
     borderTopRightRadius: 24,
+
     padding: 24,
+
     paddingBottom: 35,
   },
 
   modalTitle: {
     fontSize: 25,
+
     fontWeight: "700",
-    color: "#111",
+
     marginBottom: 25,
   },
 
   label: {
     fontSize: 14,
+
     fontWeight: "600",
-    color: "#444",
+
     marginBottom: 8,
   },
 
   modalInput: {
     borderWidth: 1,
-    borderColor: "#ddd",
+
     borderRadius: 10,
+
     paddingHorizontal: 14,
+
     paddingVertical: 13,
+
     fontSize: 16,
+
     marginBottom: 20,
-    color: "#111",
+  },
+
+  descriptionInput: {
+    borderWidth: 1,
+
+    borderRadius: 10,
+
+    paddingHorizontal: 14,
+
+    paddingVertical: 13,
+
+    fontSize: 15,
+
+    marginBottom: 20,
+
+    minHeight: 80,
   },
 
   deadlineButton: {
     borderWidth: 1,
-    borderColor: "#ddd",
+
     borderRadius: 10,
+
     paddingVertical: 14,
+
     paddingHorizontal: 14,
   },
 
   deadlineButtonText: {
     fontSize: 16,
-    color: "#333",
   },
 
   timeButton: {
     marginTop: 10,
+
     paddingVertical: 10,
   },
 
   timeButtonText: {
     fontSize: 15,
+
     fontWeight: "600",
-    color: "#333",
   },
 
   removeDeadlineButton: {
     marginTop: 2,
+
     paddingVertical: 2,
-    alignSelf: "flex-start",
+
+    alignSelf:
+      "flex-start",
   },
 
   removeDeadlineText: {
     color: "#d00",
+
     fontSize: 13,
   },
 
   modalButtons: {
     flexDirection: "row",
+
     gap: 10,
+
     marginTop: 30,
   },
 
   cancelButton: {
     flex: 1,
+
     borderWidth: 1,
-    borderColor: "#ddd",
+
     borderRadius: 10,
+
     paddingVertical: 14,
+
     alignItems: "center",
   },
 
   cancelButtonText: {
     fontSize: 16,
+
     fontWeight: "600",
-    color: "#333",
   },
 
   saveButton: {
     flex: 1,
-    backgroundColor: "#111",
+
     borderRadius: 10,
+
     paddingVertical: 14,
+
     alignItems: "center",
   },
 
   saveButtonText: {
     fontSize: 16,
+
     fontWeight: "600",
-    color: "#fff",
   },
 });
